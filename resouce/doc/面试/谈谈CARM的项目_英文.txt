@@ -15,3 +15,8 @@ This cut the build time down to under 15 minutes and greatly improved our deploy
 -Third, full-stack troubleshooting in production.
 Since our AS400 developers don't have frontend expertise/ˌekspɜːˈtiːz/, I took ownership of frontend and full-stack production cases.
  Whether it's a UI bug or a cross-system error, I can quickly locate and found out the root cause and fix it, ensuring our production environment stays stable."
+
+part3 项目瓶颈问题，提升响应速度，加内存 缓存
+When the project experiences high concurrency, performance bottlenecks occur. To address this, I analyzed the project logs and identified CPU and memory shortages.
+I first increased the memory capacity and then implemented caching at the service layer.
+

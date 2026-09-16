@@ -1,0 +1,31 @@
+1.Spring bean的生命周期
+实例化（空壳） - 属性注入 - award 接口调用（容器底层资源上下文注入） - beanPostProcessor前置调用(拦截、增强或属性调用)
+ - init初始化（bean准备阶段） - beanPostProcessor后置调用（增强后的代理对象） - 就绪及使用（成品放入容器供调用） - 消亡（Spring容器关闭时）
+
+2.Springboot启动过程
+环境准备 - 创建容器 - 刷新容器 - 发布就绪
+springApplication 实例开始 - 加载初始化器监听器 META-INF/spring.factories加载，applicationContextInitializer 上下文初始化和ApplicationListener应用监听器
+main方法启动
+run方法阶段
+    准备环境：加载环境变量、jvm参数、命令行参数及properties、yml配置文件
+    打印banner
+    创建应用上下文applicationContext，创建响应IOC容器
+    准备上下文：把准备好的Env绑定到容器，执行所以的applicationContextInitializer，加载主配置类，发布applicationContextInitializerEvent事件
+    刷新上下文
+    执行Runner接口
+    发布就绪
+
+
+3.SpringMVC api请求整个流程
+接收到请求 - 处理器映射HandlerMapping - 获取处理器适配器HandlerAdapter - 拦截器处理器preHandle - 参数解析与业务执行
+- 返回处理和响应渲染 - 拦截器后置处理器postHandler - 拦截器处理完成 - 异常响应 - 响应返回
+
+4.Springboot 特点
+Spring的升级版，Spring boot抛弃了xml文件配置方式，替代性的使用注解；简化maven配置文件，内部集成更多插件，从而使更多服务只是引入一个依赖，几个注解和java类就可以用；
+Spring boot可打包成jar包，内部嵌套了Tomcat服务器，其web应用没有webapp，推荐使用html，并将其作为静态资源。
+如果 Spring 框架是一套功能强大但需要自己组装的高级“乐高积木”，那么 Spring Boot 就是提前为你拼好的“基础模型”。
+自动配置 - 起步依赖 - 内嵌Web服务器 - 生产就绪特性 - 无代码生成与外部化配置 - 强大的生态兼容性
+
+
+
+
