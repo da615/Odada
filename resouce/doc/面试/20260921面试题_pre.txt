@@ -1,0 +1,109 @@
+面试题 1：请分享一次你在生产环境中遇到的Spring Boot性能或内存问题，你是如何排查和解决的？
+Q: Could you share a performance or memory issue you encountered in a Spring Boot production environment
+and how you diagnosed and resolved it?
+回答思路：STAR 法则（情境-任务-行动-结果）
+》(Situation 情境)在我之前的项目中，我们在流量高峰期遇到了一个服务响应非常慢、甚至超时的问题，导致服务失败较多。
+In my previous project, we encountered a service response issue that was very slow and
+even timed out during peak traffic periods, resulting in a high number of service failures.
+》(Action 行动)
+-Firstly, I checked the Splunk log and the Splunk ITID dashboard and found many api response timeout exceptions.
+So firstly,I apply a new ChangeOrder to do new one release,to rollback the service version,and restore the server to normal.
+-After that,I check and analyze the splunk log and this time release code change commit.
+I found that Splunk logs api response generally fail within 1 minute. But Our service timeout config was set to 10 minutes,
+so it did not take effect because the springboot version was upgraded from version 2 to 3.5,
+and the timeout field name was changed, so it did not take effect. The default value of springboot was used for 1 minute,
+while the actual api request time takes about 3 minutes. so I need change to correct config timeout field name,this is one of the issues.
+-In addition, after project upgrade from JDK11 to JDK21, a larger amount of memory is required.
+Through the Splunk ITID dashboard show out, it can be seen that the memory increases significantly during peak periods.
+》(Result 结果) After discussing and conducting UAT testing, we decided to increase the memory from 4G to 6G. With a 50% increase,
+the response time returned to normal in less than a minute.
+
+面试题 2：在你的项目中，API 网关主要负责什么？Spring Cloud Gateway 的核心组件和优势是什么？
+Q: What role did the API Gateway play in your projects?
+What are the core components and advantages of Spring Cloud Gateway?
+》回答思路： 突出网关的非业务功能（如路由、鉴权、限流），并强调 Spring Cloud Gateway 的异步非阻塞（WebFlux）特性，
+Answer idea: Highlight the non business functions of the gateway (such as routing, authentication, and flow limiting),
+and emphasize the asynchronous non blocking (WebFlux) feature of Spring Cloud Gateway,
+》(Role 职责) "In our microservices architecture, the API Gateway served as the single entry point.
+It handled cross-cutting concerns such as global authentication, rate limiting, dynamic routing,
+and request/response transformation, keeping our business microservices lightweight and focused."
+“在我们的微服务架构中，API 网关作为唯一的统一入口。它负责处理跨切面的关注点，
+例如全局身份认证、限流、动态路由以及请求/响应的转换，从而让我们的业务微服务保持轻量级和专注。”
+(Advantages 优势) "Compared to the old Zuul 1.x, Spring Cloud Gateway is built on
+Spring WebFlux and uses Netty as the underlying server.
+This asynchronous, non-blocking I/O model allows it to handle high concurrency with significantly fewer threads,
+resulting in much higher throughput and lower latency."
+“与旧版的 Zuul 1.x 相比，Spring Cloud Gateway 基于 Spring WebFlux 构建，
+底层使用 Netty 服务器。这种异步非阻塞 I/O 模型使其能够以更少的线程处理高并发，从而实现了更高的吞吐量和更低的延迟。”
+
+
+面试题 3：请描述一下你们团队的 CI/CD 流程。Kubernetes 中的 Pod 和 Service 有什么区别？
+Q: Could you describe your team's CI/CD pipeline? What is the difference between a Pod and a Service in Kubernetes?
+回答思路： 讲清楚从代码提交到部署上线的全链路。解释 K8s 概念时，用“动态IP”和“固定访问端点”来类比，非常直观。
+》(CI/CD Flow 流程) We use Jenkins/G3 CI as our assembly line. When developers push code to Git,
+we first build an image in UAT and push it to the Nexus UAT repository. At this time,
+UAT has already deployed the latest code, triggering automatic testing and manual testing;
+If UAT signoff occurs, we will build the Prod Jenkins pipeline by first pulling the latest image from
+the Nexus UAT repository, copying and pushing it to the Prod Nexus repository,
+and then pulling the latest image from the Prod CI to build the packageItem. At the same time,
+we will automatically create a changeOrder and update the ChangeOrder ICE;
+-The steps for creating a prod CD image include reading the newly built packageItem,
+building a releaseWorkItem, and binding it with a ChangeOrder; After the ChangeOrder approval
+and reaches the ChangeOrder time window, it will automatically trigger and deploy to the IKP environment.
+-Finally, we will go to the prod environment health check, deploy the structure,
+and decide whether need to rollback if healthCheck result no expect or an exception happen.
+
+>Kubernetes 中的 Pod 和 Service 有什么区别？
+(K8s Concepts 概念) "A Pod is the smallest deployable unit in K8s, usually containing one or more containers.
+Since Pods are ephemeral, their IP addresses change when they are restarted. A Service, on the other hand,
+provides a stable network endpoint (ClusterIP or LoadBalancer) and acts as a load balancer,
+distributing traffic across all the healthy Pod replicas."
+“Pod 是 Kubernetes 中最小的可部署单元，通常包含一个或多个容器。由于 Pod 是短暂的（生命周期短），重启时其 IP 地址会发生变化。
+而 Service 则提供了一个稳定的网络端点（如 ClusterIP 或 LoadBalancer），它充当负载均衡器的角色，将流量分发到所有健康的 Pod 副本上。”
+
+
+--------
+1. 核心机制：Gateway 如何处理请求转发？
+Q: How does Spring Cloud Gateway handle request forwarding?
+"It relies on WebFlux and Project Reactor, which means it uses non-blocking I/O (based on Netty) instead of traditional Servlet.
+It handles requests through three core concepts: Routes (matching paths),
+Predicates (like checking if a header or path matches), and Filters (modifying the request or response,
+such as adding authentication tokens)."
+“它依赖于WebFlux和Project Reactor，这意味着它使用非阻塞I/O（基于Netty）而不是传统的Servlet。
+它通过三个核心概念处理请求：路由（匹配路径）、谓词（如检查标头或路径是否匹配）和过滤器（修改请求或响应，如添加身份验证令牌）。"
+
+2. 实战必问：如何处理跨域问题 (CORS)？
+Q: How do you handle CORS issues in Spring Cloud Gateway?
+"In a microservices architecture, handling CORS at the backend services is complex and error-prone.
+In production, I prefer to configure CORS globally at the Gateway level. We can define a custom GlobalFilter
+or use the built-in CorsFilter to inject the necessary CORS headers (like Access-Control-Allow-Origin)
+into the response before sending it back to the browser. This keeps our backend services clean."
+“在微服务架构中，在后端服务处处理CORS是复杂且容易出错的。
+在生产环境中，我更喜欢在网关级别全局配置CORS。我们可以定义自定义全局筛选器
+或者使用内置的CorsFilter注入必要的CORS标头（如Access Control Allow Origin）
+在将响应发送回浏览器之前。这使我们的后端服务保持干净。"
+
+3. 高级实战：如何实现全局鉴权（如JWT校验）？
+Q: How would you implement a global authentication mechanism, like JWT verification?
+"The Gateway is the perfect place to handle cross-cutting concerns like authentication.
+I would implement a custom GlobalFilter with the highest priority (highest order).
+In this filter, I would extract the JWT token from the request header, validate it,
+and then inject the user's identity into the request headers before forwarding it to downstream services.
+This way, backend services can simply trust the header without re-validating the token."
+“网关是处理身份验证等跨领域问题的完美场所。
+我将实现一个具有最高优先级（最高位）的自定义GlobalFilter。在这个过滤器中，我将从请求标头中提取JWT令牌，对其进行验证，
+然后在将其转发给下游服务之前将用户的身份注入请求标头中。这样，后端服务可以简单地信任标头，而无需重新验证令牌。"
+
+4. 故障排查：Gateway 报错 503 是什么原因？如何排查？
+Q: A client gets a 503 error when accessing a microservice through the Gateway. How do you troubleshoot this?
+"A 503 'Service Unavailable' error usually means the Gateway cannot find an instance of the target service.
+My troubleshooting steps would be:
+Check the Service Registry (like Nacos or Eureka) to see if the downstream service is registered and healthy.
+Check the network configuration to ensure the Gateway and the downstream service are on the same network.
+Verify the Route ID and URI configuration in the Gateway's YAML file to ensure there are no typos."
+Q： 客户端通过网关访问微服务时出现503错误。你如何解决这个问题？
+503“服务不可用”错误通常意味着网关找不到目标服务的实例。
+我的故障排除步骤是：
+检查服务注册表（如Nacos或Eureka），查看下游服务是否已注册且运行良好。
+检查网络配置，以确保网关和下游服务位于同一网络上。
+验证网关的YAML文件中的路由ID和URI配置，以确保没有拼写错误。"

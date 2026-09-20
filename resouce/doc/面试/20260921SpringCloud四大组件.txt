@@ -1,0 +1,100 @@
+1. Nacos（注册中心 & 配置中心）
+组件介绍：
+Nacos 是阿里巴巴开源的一个服务发现、配置管理和服务管理平台。在微服务中，它一个组件干两件事：既充当注册中心（让服务互相找到对方），
+又充当配置中心（动态管理所有服务的配置文件，无需重启服务即可刷新配置）。
+-简单原理：
+作为注册中心： 服务启动时，通过 HTTP/TCP 向 Nacos Server 发送自己的 IP 和端口进行注册；客
+户端通过 Nacos API 拉取服务列表，并在本地维护一份缓存。Nacos 通过心跳机制（AP模式）或 Raft 协议（CP模式）保证数据一致性。
+作为配置中心： 客户端启动时订阅 Nacos 上的配置文件。当配置在 Nacos 后台被修改后，
+Nacos Server 会主动向客户端发送变更事件（基于长轮询/HTTP Long Polling），客户端收到后通过 Spring 的 @RefreshScope 动态刷新内存中的配置。
+-简单用法：
+# application.yml 引入 Spring Cloud Alibaba 依赖后配置
+spring:
+  cloud:
+    nacos:
+      discovery:
+        server-addr: 127.0.0.1:8848 # 注册中心地址
+      config:
+        server-addr: 127.0.0.1:8848 # 配置中心地址
+        file-extension: yaml        # 配置文件后缀
+
+------------
+2. OpenFeign（声明式 HTTP 客户端）
+-组件介绍：
+OpenFeign 是一个声明式的 HTTP 客户端。它让微服务之间的远程调用（RPC）变得像调用本地方法（Spring MVC Controller）一样简单。
+它底层默认集成了 Ribbon（新版 Spring Cloud 中已替换为 Spring Cloud LoadBalancer）来实现客户端负载均衡。
+-简单原理：
+它基于 动态代理（JDK Proxy） 和 接口注解。开发者只需编写一个 Java 接口并加上 @FeignClient 和 Spring MVC 的 @GetMapping 等注解。
+Feign 会在运行时为这个接口生成代理对象，拦截方法调用，将参数和注解拼接成标准的 HTTP 请求，发送给注册中心解析出的目标服务，
+最后将返回的 JSON 反序列化为 Java 对象。
+-简单用法：
+// 1. 声明一个接口
+@FeignClient(name = "order-service") // 指定调用的微服务名
+public interface OrderFeignClient {
+    @GetMapping("/orders/{id}")
+    Order getOrderById(@PathVariable("id") Long id);
+}
+
+// 2. 在业务代码中直接像普通 Bean 一样注入使用
+@Autowired
+private OrderFeignClient orderFeignClient;
+
+public void test() {
+    Order order = orderFeignClient.getOrderById(1L); // 就像调用本地方法
+}
+
+------
+3. Sentinel（分布式流量防卫兵）
+-组件介绍：
+Sentinel 是面向微服务架构的轻量级流量控制框架。它以流量为切入点，提供限流、熔断降级、系统负载保护、热点参数限流等功能，
+是 Hystrix 的完美替代品，保护微服务不被瞬时高并发冲垮。
+-简单原理：
+Sentinel 的核心是 Slot Chain（插槽责任链）。当请求进来时，会经过一连串的处理插槽。
+例如：NodeSelectorSlot 构建调用树 -> ClusterBuilderSlot 构建集群节点 -> StatisticSlot 统计实时 QPS
+-> SystemSlot 判断系统负载 -> AuthoritySlot 黑白名单校验 -> FlowSlot 判断是否达到限流阈值。
+如果触发熔断或限流，请求会被直接拦截并返回预设的降级结果。
+
+// 方式一：使用 @SentinelResource 注解对方法进行限流/熔断
+@GetMapping("/test")
+@SentinelResource(value = "myResource", blockHandler = "handleBlock")
+public String test() {
+    return "Hello World";
+}
+
+// 当触发限流或熔断时，走这个兜底方法
+public String handleBlock(BlockException ex) {
+    return "系统太忙，请稍后再试（降级内容）";
+}
+
+// 方式二：通常配合 Sentinel Dashboard，在图形化界面中动态设置 QPS 限流阈值。
+
+
+
+--------
+4.Spring Cloud Gateway（新一代微服务网关）
+-组件介绍：
+Spring Cloud Gateway 是 Spring 官方基于 Spring 5.0、Spring Boot 2.0 和 Project Reactor 等技术开发的网关。
+它取代了 Zuul，作为所有微服务的统一入口，提供统一鉴权、路由转发、限流、跨域（CORS）等核心功能。
+-简单原理：
+它底层放弃了传统的 Servlet 容器（如 Tomcat），转而使用 WebFlux + Netty 构建，采用非阻塞的异步 I/O 模型，因此并发处理能力极强。
+它的核心由三个概念组成：
+Route（路由）： 网关的基本构建块，由 ID、目标 URI、断言集合和过滤器集合组成。
+Predicate（断言）： 决定请求走哪条路由（例如：当请求路径以 /api/ 开头时）。
+Filter（过滤器）： 在请求发送之前或之后修改请求和响应（例如：添加全局请求头 Authorization）。
+-简单用法：
+# application.yml 配置路由和过滤器
+spring:
+  cloud:
+    gateway:
+      routes:
+        - id: order-service # 路由ID
+          uri: lb://order-service # 目标微服务（lb:// 表示走负载均衡）
+          predicates:
+            - Path=/order/** # 断言：拦截 /order/ 开头的请求
+          filters:
+            - StripPrefix=1 # 过滤器：去掉路径中的第一个前缀
+            - AddRequestHeader=X-Request-Color, red # 添加请求头
+
+
+
+
