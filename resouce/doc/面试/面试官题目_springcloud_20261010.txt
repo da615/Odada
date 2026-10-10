@@ -1,0 +1,234 @@
+1.@Autowired与 @Resource 的区别
+| 对比点       | `@Autowired`                | `@Resource` |
+|--------    |-------------|-------------|
+| 来源        | Spring 框架注解               | Java 标准注解（JSR-250） |
+| 匹配方式     | 先 byType，后 byName         | 先 byName，后 byType |
+| `required`  | 支持，默认 `true`            | 不支持 |
+| 支持位置     | 字段、构造器、Setter、方法参数 | 字段、Setter |
+
+（必问）2.有自定义过注解吗？比如我要自定义一个注解，只要有这个注解修饰的方法，全部要有某些权限才能执行这个方法，该怎么定义？
+》按“注解标记权限 + AOP 切面校验 + 从 Token/上下文取用户身份”来做。下面给一个比较贴近实际项目的实现。
+@Target(ElementType.METHOD)
+@Retention(RetentionPolicy.RUNTIME)
+@Documented
+public @interface RequirePermission {
+
+    /**
+     * 需要的权限标识，例如 order:create、order:query
+     */
+    String[] value() default {};
+
+    /**
+     * 是否需要满足全部权限，默认满足其一即可
+     */
+    boolean requireAll() default false;
+}
+这里用 String[] 而不是单个字符串，是因为实际项目里一个接口可能需要多个权限。比如查询订单需要 order:query，创建订单需要 order:create。
+》写权限校验切面
+@Aspect
+@Component
+@Order(Ordered.HIGHEST_PRECEDENCE)
+public class PermissionAspect {
+
+    private static final Logger log = LoggerFactory.getLogger(PermissionAspect.class);
+
+    @Around("@annotation(requirePermission)")
+    public Object check(ProceedingJoinPoint point, RequirePermission requirePermission) throws Throwable {
+
+        String[] required = requirePermission.value();
+        if (required == null || required.length == 0) {
+            return point.proceed();
+        }
+
+        Set<String> userPermissions = getCurrentUserPermissions();
+
+        boolean hasPermission;
+        if (requirePermission.requireAll()) {
+            hasPermission = Arrays.stream(required)
+                    .allMatch(userPermissions::contains);
+        } else {
+            hasPermission = Arrays.stream(required)
+                    .anyMatch(userPermissions::contains);
+        }
+
+        if (!hasPermission) {
+            log.warn("权限校验失败，需要: {}，当前权限: {}", Arrays.toString(required), userPermissions);
+            throw new AccessDeniedException("没有访问权限");
+        }
+
+        return point.proceed();
+    }
+
+    private Set<String> getCurrentUserPermissions() {
+        // 从 SecurityContext、JWT Token、Redis Session 或自定义上下文里取
+        // 这里只是示例
+        return Collections.emptySet();
+    }
+}
+@Order(Ordered.HIGHEST_PRECEDENCE) 可以让权限校验尽量先执行，避免没有权限时还继续执行业务逻辑。
+》在接口上使用
+@RestController
+@RequestMapping("/order")
+public class OrderController {
+
+    @RequirePermission("order:create")
+    @PostMapping
+    public Result createOrder(@RequestBody CreateOrderRequest request) {
+        return Result.success();
+    }
+
+    @RequirePermission(value = {"order:query", "order:export"}, requireAll = true)
+    @GetMapping("/export")
+    public Result exportOrders() {
+        return Result.success();
+    }
+}
+第一个接口只要满足 order:create 即可；第二个接口需要同时具备 order:query 和 order:export。
+
+
+（必问）8. Spring事务 @Transactional 失效的常见场景有哪些？
+方法非 public 修饰（AOP默认只拦截public）。
+同类内部调用（this.方法()）：内部调用不经过Spring生成的代理对象。
+异常被 try-catch 捕获且未抛出，代理认为执行成功。
+异常类型不匹配（默认只回滚 RuntimeException 和 Error）
+
+---
+（必问）1.Spring Boot用的是什么版本，JDK什么版本，maven呢？
+
+2. 什么是 Spring Boot 的自动装配原理？
+解析： 自动装配是 Spring Boot 的核心机制。它主要依赖于 @EnableAutoConfiguration 注解。
+原理： 该注解通过 @Import 导入了 AutoConfigurationImportSelector 类。
+过程： Spring Boot 启动时会扫描类路径下的 META-INF/spring.factories 文件（在 Spring Boot 2.7+ 中可能使用
+spring-autoconfigure-metadata.properties），加载其中配置的自动配置类。
+条件化： 这些配置类上通常标注了 @Conditional 系列注解（如 @ConditionalOnClass、@ConditionalOnMissingBean），
+只有在满足特定条件时才会生效，从而实现“按需加载”。
+
+3. 如何在 Spring Boot 中实现异常统一处理？
+解析： 推荐使用 @ControllerAdvice 和 @ExceptionHandler 注解来实现全局异常处理。
+@ControllerAdvice： 用于定义一个全局的异常处理类，作用于所有 @Controller。
+@ExceptionHandler： 用于指定处理哪种类型的异常。
+优势： 将异常处理逻辑从业务代码中抽离，保持代码整洁，并能统一返回标准化的错误信息（如 JSON 格式的错误码和提示）。
+
+---
+高级进阶与实战题
+（必问）2. 在微服务中如何处理分布式事务？
+解析： 这是一个非常有深度的问题。
+2PC / 3PC： 强一致性协议，但性能差，不适合高并发场景。
+TCC（Try-Confirm-Cancel）： 通过业务逻辑实现两阶段提交，性能较好，但对业务侵入性大。
+消息队列（最终一致性）： 利用本地事务表 + 消息队列（如 RocketMQ 的事务消息），实现最终一致性。
+Seata： 开源的分布式事务解决方案，支持 AT、TCC、SAGA 等模式。
+
+（必问）TCC 本质上是业务层面的两阶段提交：第一阶段 Try 做“资源预留”，第二阶段 Confirm 做“确认提交”，Cancel 做“补偿释放”。
+它不依赖数据库长事务或全局锁，而是要求每个参与服务都实现 Try / Confirm / Cancel 三个接口，由事务协调器统一决定提交还是回滚。
+TCC 三阶段怎么工作：
+| 阶段 | 做什么 | 要求 |
+|---|---|---|
+| Try | 检查业务条件，预留/冻结资源 | 必须提交本地事务，不能只放在内存里 |
+| Confirm | 使用 Try 预留的资源完成最终业务 | 不重新做业务检查，必须幂等 |
+| Cancel | 释放 Try 阶段预留的资源 | 必须幂等，且不能误释放未预留的资源 |
+
+TCC 和传统 2PC / Seata AT 的区别
+2PC / XA：锁在数据库资源层，Prepare 阶段会长期持有锁，性能较差，属于强一致性方案。
+Seata AT：通过 undo log 和全局锁自动回滚，业务侵入小，但依赖关系型数据库本地事务。
+TCC：锁在业务层，Try 阶段就提交本地事务，不长时间占数据库锁，性能更好，但业务侵入大，需要手动实现三个接口。
+
+关键逻辑：
+Try：先查是否已 CANCELED，防止悬挂；再插入 TRIED 记录，最后执行业务预留。
+Confirm：只允许 TRIED → CONFIRMED，重复调用直接返回成功。
+Cancel：如果没有记录，插入 CANCELED 占位记录；如果已 CANCELED，直接返回成功；如果是 TRIED，则释放资源并更新为 CANCELED。
+
+总结：
+“TCC 是业务层面的两阶段提交。Try 阶段做资源预留并提交本地事务，Confirm 阶段确认提交，Cancel 阶段释放预留资源。
+它的优势是不依赖数据库长事务和全局锁，性能比 XA、AT 更好；缺点是业务侵入大，每个参与方都要实现三个接口。
+生产上必须处理幂等、空回滚和悬挂问题，通常通过事务分支状态表做状态机控制。
+Seata TCC 里可以用 @LocalTCC、@TwoPhaseBusinessAction 和 TCC Fence 机制来简化这些实现。”
+---
+面试评估建议
+在面试过程中，除了考察候选人的理论知识，建议重点关注以下几点：
+实战经验： 询问具体的项目案例，例如“在你们之前的项目中，是如何解决服务雪崩问题的？”
+（必问）问题排查能力： 提供一个故障场景，让候选人描述排查思路，例如“如果某个微服务接口响应突然变慢，你会如何定位问题？”
+（必问）技术视野： 了解候选人对云原生、Kubernetes、Service Mesh、等新技术的了解程度。
+（必问）CI/CD用哪些工具，平常怎么做release的？
+
+---
+springcloud
+(必问)1.主要组件有哪些：Nacos、OpenFeign、Sentinel、Spring Cloud Gateway（or KONG）
+
+(必问)2. OpenFeign（声明式 HTTP 客户端）
+-组件介绍：
+OpenFeign 是一个声明式的 HTTP 客户端。它让微服务之间的远程调用（RPC）变得像调用本地方法（Spring MVC Controller）一样简单。
+它底层默认集成了 Ribbon（新版 Spring Cloud 中已替换为 Spring Cloud LoadBalancer）来实现客户端负载均衡。
+-简单原理：
+它基于 动态代理（JDK Proxy） 和 接口注解。开发者只需编写一个 Java 接口并加上 @FeignClient 和 Spring MVC 的 @GetMapping 等注解。
+Feign 会在运行时为这个接口生成代理对象，拦截方法调用，将参数和注解拼接成标准的 HTTP 请求，发送给注册中心解析出的目标服务，
+最后将返回的 JSON 反序列化为 Java 对象。
+-简单用法：
+// 1. 声明一个接口
+@FeignClient(name = "order-service") // 指定调用的微服务名
+public interface OrderFeignClient {
+    @GetMapping("/orders/{id}")
+    Order getOrderById(@PathVariable("id") Long id);
+}
+
+// 2. 在业务代码中直接像普通 Bean 一样注入使用
+@Autowired
+private OrderFeignClient orderFeignClient;
+
+public void test() {
+    Order order = orderFeignClient.getOrderById(1L); // 就像调用本地方法
+}
+
+(必问)3.OpenFeign 的调用流程是怎样的？
+OpenFeign 的核心是“接口 + 注解 + 动态代理”。调用流程大致是：
+启动时 @EnableFeignClients 扫描 @FeignClient 接口，注册为 FeignClientFactoryBean；
+注入接口时，工厂 Bean 构建 JDK 动态代理；
+调用方法后，Contract 解析 Spring MVC 注解，生成 RequestTemplate；
+Encoder 序列化请求体，RequestInterceptor 统一添加 Header，比如 Token、TraceId；
+结合 Spring Cloud LoadBalancer 做服务发现与负载均衡，把服务名替换成真实实例地址；
+底层 Client 发送 HTTP 请求；
+Decoder 反序列化响应，ErrorDecoder 处理异常；
+如果配置了熔断降级，则进入 fallback 逻辑
+
+4. OpenFeign 怎么做负载均衡？
+参考答案：
+OpenFeign 本身不负责负载均衡，它只负责把接口方法转成 HTTP 请求。负载均衡是由 Spring Cloud LoadBalancer 完成的。
+具体流程是：
+Feign 构建请求时，URL 中通常写的是服务名；
+请求发出前，LoadBalancerFeignClient 或 FeignBlockingLoadBalancerClient 会从注册中心获取服务实例列表；
+根据负载均衡策略选择一个实例；
+把服务名替换成真实 IP 和端口；
+再由底层 HTTP Client 发起调用。
+新版本 Spring Cloud 已经用 Spring Cloud LoadBalancer 替代 Ribbon。
+
+（必问）5.如果Nacos服务宕机了，客户端还能调用成功服务端吗？
+能，但不是所有场景都能成功。Nacos 宕机后，客户端是否还能调用成功，关键看它本地有没有缓存到服务实例地址。
+可以调用成功的场景
+如果客户端之前已经成功调用过目标服务，本地通常已经缓存了服务实例列表。Nacos 客户端会维护内存缓存 + 本地磁盘缓存，默认路径在 {user.home}/nacos/naming 下。
+所以：
+客户端已经启动过；
+之前成功拉取过服务列表；
+缓存中的实例仍然存活；
+调用方只是通过本地缓存拿到 IP 和端口，直接发起 HTTP/RPC 调用；
+这种情况下，即使 Nacos 宕机，远程调用仍然可以成功。
+
+会调用失败的场景
+| 场景                | 是否成功 | 原因 |
+|---|---|---|
+| 首次调用目标服务      | 失败     | 本地没有缓存，且无法从 Nacos 拉取服务列表 |
+| 客户端重启后首次调用   | 失败     | 若磁盘缓存不可用或未开启持久化，无法恢复实例列表 |
+| 缓存中的实例已下线     | 部分失败 | Nacos 宕机后无法剔除故障实例，客户端仍可能打到已下线的实例 |
+| 需要扩容新实例        | 失败     | 新实例无法注册，消费者也无法发现它 |
+| 配置中心也依赖 Nacos  | 部分失效 | 新配置无法推送，只能继续使用本地快照配置 |
+
+面试可以这样答
+“Nacos 宕机后，远程调用不一定失败。因为 Nacos 客户端有本地缓存，包括内存缓存和磁盘缓存。
+如果消费者之前已经成功调用过目标服务，本地已经有服务实例列表，那么它可以直接从缓存中选取实例发起调用，不依赖 Nacos 实时可用。
+但如果是一个从未调用过的服务，或者客户端重启后本地缓存失效，就无法从 Nacos 获取服务列表，调用会失败。
+另外，Nacos 宕机后，故障实例无法被及时剔除，客户端可能仍然会把请求打到已下线的实例，导致部分调用超时或失败。”
+
+生产上怎么降低影响
+Nacos 尽量集群部署，避免单点宕机；
+开启客户端本地缓存持久化，例如 spring.cloud.nacos.discovery.naming-cache-persist=true；
+容器化部署时，把 {user.home}/nacos 目录挂载到持久卷，避免 Pod 重启后缓存丢失；
+调用方配置合理的超时、重试、熔断和降级，避免某个实例下线后持续阻塞；
+不要把所有弹性能力都压在注册中心上，注册中心挂了，系统仍应能短时间继续运行。

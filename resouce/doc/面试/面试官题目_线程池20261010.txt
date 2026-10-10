@@ -1,0 +1,150 @@
+1. 你们项目里有用到多线程吗？是怎么使用的？
+再问：线程池怎么创建？
+参考答案：
+生产环境不会用 Executors 创建线程池，因为 newFixedThreadPool、newCachedThreadPool 内部可能使用无界队列或无上限线程，容易引发 OOM 或线程数暴涨。
+通常会直接 new ThreadPoolExecutor，或者在 Spring Boot 里使用 ThreadPoolTaskExecutor，并显式配置：
+核心线程数
+最大线程数
+有界队列
+线程工厂
+拒绝策略
+空闲线程存活时间
+---
+每个参数怎么理解？
+》核心线程数 corePoolSize
+线程池常驻线程数。默认 1，生产环境通常按任务类型估算：IO 密集型可以设 CPU 核数 × 2 ~ 4，CPU 密集型接近 CPU 核数。
+》最大线程数 maxPoolSize
+线程池能创建的最大线程数。默认 Integer.MAX_VALUE，不配的话高峰期线程可能无限增长。一般设为核心线程数的 1.5 ~ 2 倍。
+（如果不配置 maxPoolSize，默认值会带来什么问题？
+ 默认是 Integer.MAX_VALUE，如果队列满了，线程池会不断创建新线程，可能导致线程数暴涨、上下文切换严重、CPU 飙升，甚至 OOM。）
+》有界队列 queueCapacity
+等待执行的任务队列容量。默认无界，风险最大。生产环境一定要设置明确容量，比如 100、200、500，避免任务堆积导致 OOM。
+（如果不配置 queueCapacity，默认会是什么行为？有什么风险？
+ 默认使用无界队列，任务会不断堆积，可能导致内存持续增长，最终 OOM。而且问题不容易及时暴露，响应时间会被拉长。）
+》线程工厂 / 线程名前缀
+不是必须，但强烈建议设置 setThreadNamePrefix。这样日志和 jstack 里能看到 order-async-1、order-async-2，排查问题会快很多。
+》拒绝策略 rejectedExecutionHandler
+队列满且线程数达到最大值时触发。默认 AbortPolicy 会抛异常；核心业务更推荐 CallerRunsPolicy 或自定义策略，避免任务静默丢失。
+》空闲线程存活时间 keepAliveSeconds
+非核心线程空闲多久被回收，默认 60 秒。如果流量波动大，可以保留默认；如果希望线程池更灵活，也可以配合 allowCoreThreadTimeOut(true) 让核心线程也超时回收。
+---
+@Bean("orderAsyncExecutor")
+public Executor orderAsyncExecutor() {
+    ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+    executor.setCorePoolSize(16);
+    executor.setMaxPoolSize(32);
+    executor.setQueueCapacity(200);
+    executor.setKeepAliveSeconds(60);
+    executor.setThreadNamePrefix("order-async-");
+    executor.setRejectedExecutionHandler(new ThreadPoolExecutor.CallerRunsPolicy());
+    executor.setWaitForTasksToCompleteOnShutdown(true);
+    executor.setAwaitTerminationSeconds(60);
+    executor.initialize();
+    return executor;
+}
+这样配置的好处是：线程数可控、队列有界、线程名可追踪、拒绝策略明确、应用关闭时不会直接中断任务
+
+2. 核心线程数和最大线程数怎么设置？
+不能死背公式，需要先判断任务类型。
+| 任务类型   | 配置思路      | 示例                      |
+| CPU 密集型 | 接近 CPU 核数 | `CPU核数 + 1`             |
+| IO 密集型  | 线程数可以更高 | `CPU核数 × 2 ~ 4`         |
+| 混合任务   | 先压测，再微调 | 结合 QPS、RT、CPU 使用率调整 |
+
+3. 任务队列怎么选？为什么不能用无界队列？
+参考答案：
+生产环境一般优先使用有界队列，例如 ArrayBlockingQueue，或者给 LinkedBlockingQueue 设置明确容量。
+队列太大：任务会长时间排队，响应时间变长，问题不容易暴露。
+队列无界：任务堆积后可能 OOM。
+队列太小：会更快触发扩容线程或拒绝策略。
+所以队列容量不是越大越好，通常可以根据：
+队列容量 ≈ 峰值QPS × 平均处理耗时
+做粗估，再结合压测调整。
+
+4. 拒绝策略一般怎么选？
+JDK 内置四种拒绝策略
+| 拒绝策略                | 行为         | 适用场景 |
+|---|---|---|
+| `AbortPolicy`         | 抛异常        | 默认策略，核心业务需配合异常处理 |
+| `CallerRunsPolicy`    | 调用者线程执行 | 需要自然限流、不能随意丢任务 |
+| `DiscardPolicy`       | 直接丢弃      | 非关键任务，如部分日志 |
+| `DiscardOldestPolicy` | 丢弃最旧任务   | 允许丢旧消息的场景 |
+
+
+5. 线程池执行流程是什么？
+参考答案：
+提交任务后，线程池按这个顺序处理：
+核心线程未满 → 创建核心线程执行；
+核心线程已满 → 任务进入队列等待；
+队列已满 → 创建非核心线程，直到达到最大线程数；
+最大线程数也满了 → 执行拒绝策略。
+这里有一个容易答错的地方：不是核心线程满了就立刻创建非核心线程，而是队列满了之后才会继续扩容。
+
+8. 线程池里的异常怎么处理？
+参考答案：
+execute() 提交的任务如果抛出未捕获异常，线程可能会终止，线程池会尝试新建线程补充。
+submit() 提交的任务异常会被封装到 Future 里，如果不调用 future.get()，异常可能被“吞掉”。
+所以实际项目中会：
+在任务内部 try-catch，记录日志；
+给线程工厂设置 UncaughtExceptionHandler；
+关键任务使用 CompletableFuture 或 Future 获取结果；
+自定义拒绝策略时记录告警。
+
+10. 线上线程池问题怎么排查？
+参考答案：
+通常会看这几个指标：
+活跃线程数
+队列堆积数量
+拒绝任务数
+任务平均执行时间
+CPU 使用率
+下游接口耗时
+排查手段包括：
+通过监控看线程池指标；
+使用 jstack 查看线程堆栈；
+检查是否有慢 SQL、慢接口、下游超时；
+查看是否有线程阻塞、死锁或连接池耗尽；
+必要时通过配置中心动态调整线程池参数。
+如果面试被追问，可以这样收尾：线程池参数不是拍脑袋定的，先根据任务类型粗估，再通过压测、监控和线上观察持续调整。
+
+-------------
+第三层：参数调优
+8. 核心线程数和最大线程数一般怎么设置？CPU 密集型和 IO 密集型任务有什么区别？
+CPU 密集型：核心线程数接近 CPU 核数，例如 CPU核数 + 1；
+IO 密集型：线程数可以适当提高，例如 CPU核数 × 2 ~ 4；
+最大线程数一般为核心线程数的 1.5 ~ 2 倍。
+更稳妥的做法是先用任务类型粗估，再通过压测、监控和线上观察持续调整。
+9. 队列容量设置太大或太小分别会带来什么问题？
+太大：任务长时间排队，响应延迟变高，问题不容易暴露；
+太小：更快触发扩容线程或拒绝策略，可能导致任务被拒绝；
+无界：可能 OOM。
+可以按 峰值QPS × 平均处理耗时 粗估，再结合压测调整。
+11. keepAliveSeconds 默认是 60 秒，什么时候需要调整它？
+如果流量波动大，希望非核心线程尽快回收，可以调小；如果希望线程池更稳定、减少频繁创建销毁线程，可以保留默认。
+若希望核心线程也回收，可开启 allowCoreThreadTimeOut(true)。
+---
+第四层：线上问题与故障场景
+12. 如果线上发现线程池队列持续堆积，你会怎么排查？
+先看线程池指标：活跃线程数、队列大小、拒绝次数、任务平均耗时。
+再查下游：是否有慢 SQL、接口超时、第三方服务变慢。
+接着看线程堆栈：是否有阻塞、死锁、连接池耗尽。
+最后结合业务峰值判断是否需要扩容线程池或优化任务逻辑。
+13. 如果线程池频繁触发拒绝策略，可能是什么原因？怎么处理？
+可能原因：
+任务提交速度超过处理能力；
+队列容量或最大线程数设置过小；
+下游接口变慢，任务执行时间变长；
+多个业务共用一个线程池，被慢任务拖垮。
+处理方式：
+先扩容线程数或队列容量；
+优化任务执行逻辑；
+按业务隔离线程池；
+引入限流或降级；
+14. 实际项目中，怎么查看线程池指标：活跃线程数、队列大小、拒绝次数、任务平均耗时？
+通常有四种方式查看：原生 API 直接读取、定时日志/Actuator 端点、Micrometer + Prometheus/Grafana、JMX/Arthas 应急排查。
+ThreadPoolExecutor pool = taskExecutor.getThreadPoolExecutor();
+int active = pool.getActiveCount();                 // 活跃线程数
+int poolSize = pool.getPoolSize();                  // 当前线程数
+int queueSize = pool.getQueue().size();             // 队列中等待的任务数
+long completed = pool.getCompletedTaskCount();      // 已完成任务数
+long total = pool.getTaskCount();                   // 总提交任务数
